@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="default" />
+<meta name="apple-mobile-web-app-title" content="現場計算" />
+<meta name="theme-color" content="#C85A14" />
+<title>勾配・高低差 計算 - TGS 現場計算ツール</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #F4F3EF; }
+  body {
+    font-family: "Noto Sans JP", "Hiragino Kaku Gothic ProN", "Yu Gothic Medium", "Yu Gothic", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
+  }
+  input::-webkit-outer-spin-button,
+  input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  input[type=number] { -moz-appearance: textfield; }
+  *, *::before, *::after { box-sizing: border-box; }
+  button { font-family: inherit; }
+  #app { padding-top: env(safe-area-inset-top); }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<script type="text/babel">
+const { useState, useMemo, useRef } = React;
+
+const C = {
+  bg: "#F4F3EF",
+  card: "#FFFFFF",
+  border: "#E0DDD6",
+  text: "#1A1A1A",
+  mid: "#787878",
+  accent: "#C85A14",
+  green: "#2A9D6E",
+  yellow: "#D4840C",
+  red: "#D94040",
+  blue: "#1E60C8",
+};
+
+const toN = (v) => {
+  const n = parseFloat(v);
+  return isNaN(n) ? null : n;
+};
+
+function Field({ label, unit, value, onChange, placeholder, note }) {
+  return (
+    <div style={{ marginBottom: 14 }}>
+      <div style={{ fontSize: 12, color: C.mid, fontWeight: 600, marginBottom: 5 }}>
+        {label}
+        {note && <span style={{ fontWeight: 400, fontSize: 11, marginLeft: 6, color: C.mid }}>{note}</span>}
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <input
+          type="number" inputMode="decimal"
+          value={value} onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          style={{
+            flex: 1, height: 50, fontSize: 22, fontWeight: 500, color: C.text,
+            textAlign: "right", border: `1.5px solid ${C.border}`, borderRadius: 12,
+            padding: "0 14px", outline: "none", background: C.card, WebkitAppearance: "none",
+          }}
+        />
+        {unit && <span style={{ fontSize: 13, color: C.mid, minWidth: 28 }}>{unit}</span>}
+      </div>
+    </div>
+  );
+}
+
+function SlopeSVG({ L, dH, S }) {
+  const W = 310, H = 175, pX = 46, pY = 22;
+  const iW = W - pX * 2, iH = H - pY * 2 - 24;
+  const rise = S > 0 ? Math.min(Math.max(Math.sqrt(S / 100) * 0.55 * iW, 14), iH - 8) : 0;
+  const bx = pX, by = pY + iH;
+  const rx = pX + iW, ry = by;
+  const tx = pX, ty = by - rise;
+  const col = S < 0.5 ? C.red : S < 1.0 ? C.yellow : C.green;
+
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: "block" }}>
+      <path d={`M${bx+11},${by} L${bx+11},${by-11} L${bx},${by-11}`} fill="none" stroke={C.border} strokeWidth={1.5} />
+      <line x1={bx} y1={by} x2={rx} y2={ry} stroke={C.border} strokeWidth={1} strokeDasharray="5,4" />
+      {rise > 0 && <line x1={bx} y1={ty} x2={bx} y2={by} stroke={col} strokeWidth={1.5} strokeDasharray="4,3" opacity={0.6} />}
+      <polygon points={`${bx},${by} ${rx},${ry} ${tx},${ty}`} fill={`${col}18`} />
+      <line x1={tx} y1={ty} x2={rx} y2={ry} stroke={col} strokeWidth={3} strokeLinecap="round" />
+      <circle cx={tx} cy={ty} r={6} fill={col} />
+      <circle cx={rx} cy={ry} r={6} fill={C.mid} />
+      <text x={tx+12} y={ty+4} fontSize={11} fill={col} fontWeight="700" dominantBaseline="middle">高</text>
+      <text x={rx-10} y={ry-10} fontSize={11} fill={C.mid} fontWeight="700" textAnchor="end">低</text>
+      {rise > 14 && (
+        <text x={bx-6} y={(ty+by)/2} fontSize={10} fill={col} textAnchor="end" dominantBaseline="middle">
+          {dH >= 0.0005 ? `${(dH*1000).toFixed(0)}mm` : `${dH.toFixed(4)}m`}
+        </text>
+      )}
+      <text x={(tx+rx*1.6)/2.6} y={(ty+ry*1.6)/2.6-6} fontSize={15} fill={col} fontWeight="700" textAnchor="middle">
+        {S.toFixed(2)}%
+      </text>
+      <text x={(bx+rx)/2} y={by+17} fontSize={11} fill={C.mid} textAnchor="middle">
+        水平距離 {L >= 1 ? `${L.toFixed(3)} m` : `${(L*1000).toFixed(0)} mm`}
+      </text>
+      <text x={W-4} y={H-4} fontSize={8} fill={C.mid} textAnchor="end" opacity={0.5}>
+        ※図は視認性のため誇張
+      </text>
+    </svg>
+  );
+}
+
+function SlopeTab() {
+  const [mode, setMode] = useState("slope");
+  const [L, setL] = useState("");
+  const [dH, setDH] = useState("");
+  const [S, setS] = useState("");
+
+  const r = useMemo(() => {
+    const lv = toN(L), dhv = toN(dH), sv = toN(S);
+    if (mode === "slope" && lv > 0 && dhv !== null)
+      return { L: lv, dH: Math.abs(dhv), S: Math.abs(dhv)/lv*100 };
+    if (mode === "diff" && lv > 0 && sv !== null && sv >= 0)
+      return { L: lv, dH: sv/100*lv, S: sv };
+    if (mode === "dist" && dhv !== null && dhv >= 0 && sv > 0)
+      return { L: dhv/(sv/100), dH: dhv, S: sv };
+    return null;
+  }, [mode, L, dH, S]);
+
+  const st = r ? (
+    r.S < 0.3 ? { col: C.red, msg: "❌ 水たまり発生の恐れがあります" } :
+    r.S < 1.0 ? { col: C.yellow, msg: "⚠️ 排水がやや不足（最低1%を推奨）" } :
+    r.S < 3.0 ? { col: C.green, msg: "✅ 排水勾配として適切です" } :
+    r.S < 8.0 ? { col: C.blue, msg: "ℹ️ 急勾配 ─ 歩行・車椅子に要注意" } :
+    { col: C.red, msg: "⚠️ 急勾配すぎます（転倒・転落リスク）" }
+  ) : null;
+
+  const card = { background: C.card, borderRadius: 16, boxShadow: "0 1px 4px rgba(0,0,0,0.07)" };
+
+  return (
+    <div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 14 }}>
+        {[
+          { k: "slope", l: "勾配を求める" },
+          { k: "diff",  l: "高低差を求める" },
+          { k: "dist",  l: "距離を求める" },
+        ].map(m => (
+          <button key={m.k} onClick={() => setMode(m.k)} style={{
+            padding: "10px 4px", borderRadius: 12, border: "2px solid",
+            borderColor: mode === m.k ? C.accent : C.border,
+            background: mode === m.k ? `${C.accent}12` : C.card,
+            color: mode === m.k ? C.accent : C.mid,
+            fontSize: 12, fontWeight: 600, cursor: "pointer", lineHeight: 1.4,
+            boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
+          }}>{m.l}</button>
+        ))}
+      </div>
+
+      <div style={{ ...card, padding: "16px 16px 4px", marginBottom: 14 }}>
+        {mode !== "dist" && <Field label="水平距離 L" unit="m" value={L} onChange={setL} placeholder="例: 5.500" />}
+        {mode !== "diff" && <Field label="高低差 ΔH" unit="m" value={dH} onChange={setDH} placeholder="例: 0.055" note="（高い方 − 低い方）" />}
+        {mode !== "slope" && <Field label="勾配 S" unit="%" value={S} onChange={setS} placeholder="例: 1.0" />}
+        <button onClick={() => { setL(""); setDH(""); setS(""); }}
+                style={{ display: "block", margin: "0 auto 12px", background: "none", border: "none", color: C.mid, fontSize: 13, cursor: "pointer" }}>
+          リセット
+        </button>
+      </div>
+
+      {r && (
+        <div style={{ ...card, overflow: "hidden", marginBottom: 14 }}>
+          <div style={{ padding: "18px 20px 10px", textAlign: "center" }}>
+            <div style={{ fontSize: 11, color: C.mid, fontWeight: 600, letterSpacing: 0.8, marginBottom: 2 }}>
+              {mode === "slope" ? "勾 配" : mode === "diff" ? "高 低 差" : "水 平 距 離"}
+            </div>
+            <div style={{ fontSize: 52, fontWeight: 700, color: C.accent, letterSpacing: -2, lineHeight: 1.05 }}>
+              {mode === "slope" ? `${r.S.toFixed(2)}%`
+               : mode === "diff" ? `${r.dH.toFixed(3)} m`
+               : `${r.L.toFixed(3)} m`}
+            </div>
+            <div style={{ fontSize: 12, color: C.mid, marginTop: 4 }}>
+              {mode === "slope" && r.S > 0
+                ? `= 1 : ${(100/r.S).toFixed(0)} 勾配 ／ ΔH = ${(r.dH*1000).toFixed(0)} mm`
+                : `勾配 ${r.S.toFixed(2)}%（1 : ${r.S > 0 ? (100/r.S).toFixed(0) : "∞"}）`}
+            </div>
+          </div>
+          {st && (
+            <div style={{ padding: "9px 20px", background: `${st.col}12`, borderTop: `1px solid ${st.col}30` }}>
+              <span style={{ color: st.col, fontWeight: 600, fontSize: 14 }}>{st.msg}</span>
+            </div>
+          )}
+          <div style={{ padding: "12px 14px 6px", borderTop: `1px solid ${C.border}` }}>
+            <SlopeSVG L={r.L} dH={r.dH} S={r.S} />
+          </div>
+          <div style={{ padding: "0 20px 16px" }}>
+            {[
+              ["水平距離 L", `${r.L.toFixed(3)} m`],
+              ["高低差 ΔH", `${r.dH.toFixed(3)} m （${(r.dH*1000).toFixed(0)} mm）`],
+              ["勾配 S", `${r.S.toFixed(2)}% （1 : ${r.S>0?(100/r.S).toFixed(0):"∞"}）`],
+            ].map(([k,v]) => (
+              <div key={k} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"7px 0", borderTop:`1px solid ${C.border}`, fontSize:13 }}>
+                <span style={{ color: C.mid }}>{k}</span>
+                <span style={{ fontWeight: 500 }}>{v}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div style={{ ...card, padding: "14px 16px" }}>
+        <div style={{ fontSize: 11, color: C.mid, fontWeight: 700, letterSpacing: 0.5, marginBottom: 8 }}>
+          勾配 目安早見表
+        </div>
+        {[
+          ["コンクリート・タイル・石貼り", "1〜2%", C.green],
+          ["インターロッキング・砂利敷き", "1%以上", C.green],
+          ["芝生・植栽帯", "2〜3%", C.green],
+          ["透水性舗装（最低限）", "0.5〜1%", C.yellow],
+          ["雨水排水管（参考）", "1/200以上", C.blue],
+          ["スロープ最大（バリアフリー法）", "1/12（8.3%）", C.mid],
+        ].map(([l,range,c]) => (
+          <div key={l} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"5px 0", borderTop:`1px solid ${C.border}`, fontSize:12 }}>
+            <span style={{ color: C.text, flex:1 }}>{l}</span>
+            <span style={{ color: c, fontWeight: 700, marginLeft: 12, whiteSpace:"nowrap" }}>{range}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function CrossSVG({ bm, points }) {
+  const W = 310, H = 190, pX = 42, pY = 26;
+  const iW = W - pX * 2, iH = H - pY * 2 - 30;
+  let cum = 0;
+  const cumD = [0];
+  points.forEach(p => {
+    cum += Math.max(toN(p.dist) || 3, 0.1);
+    cumD.push(cum);
+  });
+  const allGLs = [bm, ...points.map(p => p.gl)];
+  const mn = Math.min(...allGLs), mx = Math.max(...allGLs);
+  const rng = Math.max(mx - mn, 0.001);
+  const sX = d => pX + (d / cum) * iW;
+  const sY = g => pY + iH - ((g - mn) / rng) * iH;
+  const gY = sY(mn) + 10;
+  const all = [
+    { x: sX(0), y: sY(bm), label: "BM", gl: bm, isBM: true, slope: null, dLabel: null },
+    ...points.map((p, i) => {
+      const prevGl = i === 0 ? bm : points[i-1].gl;
+      const d = Math.max(toN(p.dist) || 3, 0.1);
+      return {
+        x: sX(cumD[i+1]), y: sY(p.gl),
+        label: p.name || `点${i+1}`, gl: p.gl, isBM: false,
+        slope: (prevGl - p.gl) / d * 100, dLabel: d.toFixed(1),
+      };
+    }),
+  ];
+  const poly = all.map(p => `${p.x},${p.y}`).join(" ");
+  const first = all[0], last = all[all.length-1];
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: "block" }}>
+      <polygon points={`${first.x},${gY} ${poly} ${last.x},${gY}`} fill={`${C.accent}12`} />
+      <polyline points={poly} fill="none" stroke={C.accent} strokeWidth={2.5} strokeLinejoin="round" />
+      <line x1={pX} y1={gY} x2={pX+iW} y2={gY} stroke="#9E9E96" strokeWidth={1.5} />
+      {Array.from({length: Math.floor(iW/12)}).map((_,i) => (
+        <line key={i} x1={pX+i*12} y1={gY} x2={pX+i*12+6} y2={gY+6} stroke="#C8C4BC" strokeWidth={1} />
+      ))}
+      {all.map((p, i) => {
+        const sc = p.slope !== null
+          ? (Math.abs(p.slope) < 0.5 ? C.red : Math.abs(p.slope) < 1.0 ? C.yellow : C.green)
+          : C.mid;
+        const prevPt = i > 0 ? all[i-1] : null;
+        return (
+          <g key={i}>
+            <line x1={p.x} y1={p.y} x2={p.x} y2={gY} stroke="#D4D0C8" strokeWidth={1} strokeDasharray="3,2" />
+            <circle cx={p.x} cy={p.y} r={5} fill={p.isBM ? C.blue : C.accent} stroke={C.card} strokeWidth={2} />
+            <text x={p.x} y={p.y-8} textAnchor="middle" fontSize={9} fill={p.isBM ? C.blue : C.accent} fontWeight="700">{p.label}</text>
+            <text x={p.x} y={p.y-18} textAnchor="middle" fontSize={8} fill={C.mid}>{p.gl.toFixed(3)}</text>
+            {p.slope !== null && prevPt && (
+              <text x={(prevPt.x + p.x)/2} y={Math.min(prevPt.y, p.y)-10}
+                    textAnchor="middle" fontSize={9} fill={sc} fontWeight="700">
+                {Math.abs(p.slope).toFixed(2)}%
+              </text>
+            )}
+          </g>
+        );
+      })}
+      {all.slice(1).map((p, i) => (
+        <text key={i} x={(all[i].x + p.x)/2} y={gY+18} textAnchor="middle" fontSize={8} fill={C.mid}>
+          {p.dLabel}m
+        </text>
+      ))}
+    </svg>
+  );
+}
+
+function GLTab() {
+  const idRef = useRef(3);
+  const [bmEl, setBmEl] = useState("0.000");
+  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const [points, setPoints] = useState([
+    { id: 1, name: "点A", diff: "", dist: "" },
+    { id: 2, name: "点B", diff: "", dist: "" },
+  ]);
+
+  const add = () => {
+    const id = ++idRef.current;
+    setPoints(p => [...p, { id, name: `点${letters[p.length % 26]}`, diff: "", dist: "" }]);
+  };
+  const remove = id => setPoints(p => p.filter(x => x.id !== id));
+  const upd = (id, k, v) => setPoints(p => p.map(x => x.id === id ? {...x, [k]: v} : x));
+
+  const bm = toN(bmEl);
+
+  const calc = useMemo(() => {
+    if (bm === null) return null;
+    let prevGl = bm;
+    return points.map(p => {
+      const diff = toN(p.diff), dist = toN(p.dist);
+      const gl = diff !== null ? bm + diff : null;
+      const slope = (gl !== null && dist !== null && dist > 0) ? (prevGl - gl) / dist * 100 : null;
+      if (gl !== null) prevGl = gl;
+      return { ...p, gl, slope };
+    });
+  }, [bm, points]);
+
+  const validPts = calc ? calc.filter(p => p.gl !== null) : [];
+  const hasSVG = bm !== null && validPts.length >= 1;
+  const card = { background: C.card, borderRadius: 16, boxShadow: "0 1px 4px rgba(0,0,0,0.07)" };
+  const inputStyle = {
+    flex:1, height:44, fontSize:17, textAlign:"right",
+    border:`1.5px solid ${C.border}`, borderRadius:10, padding:"0 8px",
+    outline:"none", background:C.card, WebkitAppearance:"none",
+  };
+
+  return (
+    <div>
+      <div style={{ ...card, padding: "14px 16px 4px", marginBottom: 14 }}>
+        <div style={{ fontSize: 11, color: C.mid, fontWeight: 700, letterSpacing: 0.5, marginBottom: 6 }}>基準点（BM）</div>
+        <Field label="BM標高" unit="m" value={bmEl} onChange={setBmEl} placeholder="10.000" note="相対計算のみなら 0.000" />
+      </div>
+
+      <div style={{ ...card, overflow: "hidden", marginBottom: 14 }}>
+        <div style={{ padding: "10px 16px", borderBottom: `1px solid ${C.border}`, fontSize: 11, color: C.mid, fontWeight: 700, letterSpacing: 0.5 }}>
+          測定点
+        </div>
+        {points.map((p, i) => {
+          const c = calc ? calc[i] : null;
+          const sc = c && c.slope !== null && c.slope !== undefined
+            ? (Math.abs(c.slope) < 0.5 ? C.red : Math.abs(c.slope) < 1.0 ? C.yellow : C.green)
+            : C.mid;
+          return (
+            <div key={p.id} style={{ padding: 14, borderBottom: `1px solid ${C.border}` }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                <input value={p.name} onChange={e => upd(p.id, "name", e.target.value)}
+                       style={{ fontSize: 15, fontWeight: 700, color: C.text, border: "none", background: "transparent", outline: "none", width: 100 }} />
+                {points.length > 1 && (
+                  <button onClick={() => remove(p.id)} style={{ background: "none", border: "none", color: C.red, fontSize: 22, cursor: "pointer", padding: 0, lineHeight: 1 }}>×</button>
+                )}
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 8 }}>
+                <div>
+                  <div style={{ fontSize: 11, color: C.mid, marginBottom: 4 }}>BMからの高低差（±m）</div>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    <input type="number" inputMode="decimal" value={p.diff}
+                           onChange={e => upd(p.id, "diff", e.target.value)} placeholder="+0.100" style={inputStyle} />
+                    <span style={{ fontSize:12, color:C.mid }}>m</span>
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 11, color: C.mid, marginBottom: 4 }}>
+                    {i === 0 ? "BMからの距離" : "前点からの距離"}
+                  </div>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    <input type="number" inputMode="decimal" value={p.dist}
+                           onChange={e => upd(p.id, "dist", e.target.value)} placeholder="3.000" style={inputStyle} />
+                    <span style={{ fontSize:12, color:C.mid }}>m</span>
+                  </div>
+                </div>
+              </div>
+              {c && c.gl !== null && c.gl !== undefined && (
+                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center",
+                              padding:"8px 12px", background:`${C.accent}0D`, borderRadius:10 }}>
+                  <span style={{ fontSize:12, color:C.mid }}>GL</span>
+                  <span style={{ fontSize:22, fontWeight:700, color:C.accent }}>{c.gl.toFixed(3)} m</span>
+                  {c.slope !== null && (
+                    <span style={{ fontSize:13, color:sc, fontWeight:600 }}>
+                      {c.slope > 0 ? "▽" : "△"} {Math.abs(c.slope).toFixed(2)}%
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        <button onClick={add} style={{ width:"100%", height:46, background:"none", border:"none", color:C.accent, fontSize:15, fontWeight:600, cursor:"pointer" }}>
+          ＋ 測定点を追加
+        </button>
+      </div>
+
+      {hasSVG && (
+        <div style={{ ...card, padding: 16, marginBottom: 14 }}>
+          <div style={{ fontSize: 11, color: C.mid, fontWeight: 700, letterSpacing: 0.5, marginBottom: 10 }}>断面図</div>
+          <CrossSVG bm={bm} points={validPts} />
+        </div>
+      )}
+
+      {validPts.length > 0 && bm !== null && (
+        <div style={{ ...card, padding: "14px 16px" }}>
+          <div style={{ fontSize: 11, color: C.mid, fontWeight: 700, letterSpacing: 0.5, marginBottom: 8 }}>計算サマリー</div>
+          <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:8, fontSize:12, fontWeight:600, color:C.mid, padding:"6px 0", borderBottom:`1px solid ${C.border}` }}>
+            <span>地点</span>
+            <span style={{ textAlign:"right" }}>GL (m)</span>
+            <span style={{ textAlign:"right" }}>勾配</span>
+          </div>
+          <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:8, fontSize:13, padding:"7px 0", borderBottom:`1px solid ${C.border}` }}>
+            <span style={{ fontWeight:600, color:C.blue }}>BM</span>
+            <span style={{ textAlign:"right", fontVariantNumeric:"tabular-nums" }}>{bm.toFixed(3)}</span>
+            <span style={{ textAlign:"right", color:C.mid }}>—</span>
+          </div>
+          {validPts.map(p => (
+            <div key={p.id} style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:8, fontSize:13, padding:"7px 0", borderBottom:`1px solid ${C.border}` }}>
+              <span style={{ fontWeight:600 }}>{p.name}</span>
+              <span style={{ textAlign:"right", fontVariantNumeric:"tabular-nums" }}>{p.gl.toFixed(3)}</span>
+              <span style={{ textAlign:"right", fontVariantNumeric:"tabular-nums",
+                color: p.slope !== null
+                  ? (Math.abs(p.slope) < 0.5 ? C.red : Math.abs(p.slope) < 1.0 ? C.yellow : C.green)
+                  : C.mid,
+                fontWeight: 600 }}>
+                {p.slope !== null ? `${p.slope > 0 ? "▽" : "△"}${Math.abs(p.slope).toFixed(2)}%` : "—"}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function App() {
+  const [tab, setTab] = useState(0);
+  return (
+    <div style={{
+      minHeight: "100vh", background: C.bg,
+      maxWidth: 600, margin: "0 auto", paddingBottom: 60,
+    }}>
+      <div style={{ background: C.card, borderBottom: `1px solid ${C.border}`,
+                    position: "sticky", top: 0, zIndex: 100, boxShadow: "0 2px 10px rgba(0,0,0,0.06)" }}>
+        <div style={{ padding: "14px 20px 0" }}>
+          <div style={{ fontSize: 10, color: C.accent, fontWeight: 700, letterSpacing: 1.5, textTransform: "uppercase", opacity: 0.85 }}>
+            東急グリーンシステム 造園事業部
+          </div>
+          <div style={{ fontSize: 20, fontWeight: 700, color: C.text, letterSpacing: -0.5, marginTop: 2 }}>
+            現場計算ツール
+          </div>
+        </div>
+        <div style={{ display: "flex", padding: "6px 20px 0" }}>
+          {["勾配計算", "GL高低差"].map((t, i) => (
+            <button key={t} onClick={() => setTab(i)} style={{
+              marginRight: 24, height: 38, background: "none", border: "none",
+              fontSize: 15, fontWeight: 600,
+              color: tab === i ? C.accent : C.mid,
+              borderBottom: `2.5px solid ${tab === i ? C.accent : "transparent"}`,
+              cursor: "pointer", paddingBottom: 4, marginBottom: -1,
+            }}>{t}</button>
+          ))}
+        </div>
+      </div>
+      <div style={{ padding: "14px 14px 0" }}>
+        {tab === 0 ? <SlopeTab /> : <GLTab />}
+      </div>
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById("app"));
+root.render(<App />);
+</script>
+</body>
+</html>
